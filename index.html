@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Word Portrait</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      color: #e5e5e5;
+      user-select: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+    }
+
+    .hud {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(15, 15, 18, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(8px);
+      font-size: 11px;
+      letter-spacing: 0.03em;
+      color: rgba(235, 235, 235, 0.82);
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity 0.3s ease;
+    }
+
+    .hud span {
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .drop-overlay {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.78);
+      border: 2px dashed rgba(255, 255, 255, 0.45);
+      font-size: 18px;
+      letter-spacing: 0.06em;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    .drop-overlay.active {
+      display: flex;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div class="hud">
+    <span>Move mouse:</span> Repel &amp; swirl &nbsp;|&nbsp;
+    <span>Click:</span> Swirl burst &nbsp;|&nbsp;
+    <span>1–5:</span> Mode &nbsp;|&nbsp;
+    <span>R:</span> Replay &nbsp;|&nbsp;
+    <span>Drop photo:</span> Replace
+  </div>
+  <div class="drop-overlay" id="dropOverlay">Drop an image to generate its word portrait</div>
+
+  <!-- Embedded base64 image so index.html works directly via file:// without CORS errors -->
+  <script src="./photo-data.js"></script>
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const dropOverlay = document.getElementById("dropOverlay");
+
+    // Words used to form the portrait
+    const WORDS = [
+      "jaanu",
+      "turtle",
+      "betu",
+      "sweeta",
+      "prabhu",
+      "maharaj",
+      "dawsi",
+      "bitch",
+      "rosmolai",
+    ];
+    const WORD_STREAM = WORDS.join("");
+
+    const state = {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dpr: Math.min(window.devicePixelRatio || 1, 2),
+      particles: [],
+      fontSize: 9,
+      mode: 1, // 1: True Color, 2: Warm Gold, 3: Cyan/Ice, 4: Monochrome, 5: Matrix Green
+      mouse: { x: -9999, y: -9999, active: false, vx: 0, vy: 0, lastX: 0, lastY: 0 },
+      image: null,
+      time: 0,
+    };
+
+    function resizeCanvas() {
+      state.width = window.innerWidth;
+      state.height = window.innerHeight;
+      state.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(state.width * state.dpr);
+      canvas.height = Math.floor(state.height * state.dpr);
+      ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+      if (state.image) {
+        buildParticles(state.image, false);
+      }
+    }
+
+    function buildParticles(img, animateIntro = true) {
+      const offscreen = document.createElement("canvas");
+      const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
+
+      // Fit portrait cleanly in viewport
+      const padX = state.width * 0.08;
+      const padY = state.height * 0.08;
+      const maxW = state.width - padX * 2;
+      const maxH = state.height - padY * 2;
+
+      const imgAspect = img.width / img.height;
+      let drawW = maxW;
+      let drawH = drawW / imgAspect;
+      if (drawH > maxH) {
+        drawH = maxH;
+        drawW = drawH * imgAspect;
+      }
+
+      // Monospace character cell aspect ratio (~0.62 width / height)
+      const cellH = Math.max(7, Math.min(11, Math.round(drawH / 90)));
+      const cellW = cellH * 0.62;
+      state.fontSize = cellH;
+
+      const cols = Math.floor(drawW / cellW);
+      const rows = Math.floor(drawH / cellH);
+
+      offscreen.width = cols;
+      offscreen.height = rows;
+      offCtx.drawImage(img, 0, 0, cols, rows);
+
+      const { data } = offCtx.getImageData(0, 0, cols, rows);
+      const startX = (state.width - cols * cellW) / 2;
+      const startY = (state.height - rows * cellH) / 2;
+      const centerX = state.width / 2;
+      const centerY = state.height / 2;
+
+      const particles = [];
+      let streamIdx = 0;
+
+      for (let y = 0; y < rows; y++) {
+        // Slight offset each row so words stagger naturally
+        streamIdx = (y * 7) % WORD_STREAM.length;
+
+        for (let x = 0; x < cols; x++) {
+          const char = WORD_STREAM[streamIdx];
+          streamIdx = (streamIdx + 1) % WORD_STREAM.length;
+
+          if (char === " ") continue;
+
+          const idx = (y * cols + x) * 4;
+          const r = data[idx];
+          const g = data[idx + 1];
+          const b = data[idx + 2];
+          const a = data[idx + 3];
+
+          if (a < 20) continue;
+
+          const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+          if (lum < 0.03) continue;
+
+          const tx = startX + x * cellW;
+          const ty = startY + y * cellH;
+
+          const angle = Math.random() * Math.PI * 2;
+          const radius = Math.pow(Math.random(), 0.7) * Math.min(state.width, state.height) * 0.32;
+          const ix = animateIntro ? centerX + Math.cos(angle) * radius : tx;
+          const iy = animateIntro ? centerY + Math.sin(angle) * radius : ty;
+
+          const boost = 1.12;
+          const cr = Math.min(255, Math.round(r * boost));
+          const cg = Math.min(255, Math.round(g * boost));
+          const cb = Math.min(255, Math.round(b * boost));
+
+          particles.push({
+            tx,
+            ty,
+            x: ix,
+            y: iy,
+            vx: animateIntro ? (Math.random() - 0.5) * 4 : 0,
+            vy: animateIntro ? (Math.random() - 0.5) * 4 : 0,
+            char,
+            r: cr,
+            g: cg,
+            b: cb,
+            lum,
+            spring: 0.055 + Math.random() * 0.035,
+            damping: 0.82 + Math.random() * 0.06,
+          });
+        }
+      }
+
+      state.particles = particles;
+    }
+
+    function getParticleColor(p) {
+      switch (state.mode) {
+        case 2: {
+          const v = p.lum;
+          return `rgb(${Math.min(255, Math.round(255 * Math.pow(v, 0.7)))}, ${Math.round(185 * v)}, ${Math.round(85 * v)})`;
+        }
+        case 3: {
+          const v = p.lum;
+          return `rgb(${Math.round(120 * v)}, ${Math.min(255, Math.round(235 * Math.pow(v, 0.8)))}, 255)`;
+        }
+        case 4: {
+          const g = Math.min(255, Math.round(255 * Math.pow(p.lum, 0.85)));
+          return `rgb(${g}, ${g}, ${g})`;
+        }
+        case 5: {
+          const v = p.lum;
+          return `rgb(${Math.round(70 * v)}, ${Math.min(255, Math.round(255 * Math.pow(v, 0.75)))}, ${Math.round(110 * v)})`;
+        }
+        case 1:
+        default:
+          return `rgb(${p.r}, ${p.g}, ${p.b})`;
+      }
+    }
+
+    function triggerSwirl(cx, cy, strength = 22) {
+      const radius = 190;
+      const radiusSq = radius * radius;
+      for (let i = 0; i < state.particles.length; i++) {
+        const p = state.particles[i];
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < radiusSq && distSq > 0.01) {
+          const dist = Math.sqrt(distSq);
+          const force = (1 - dist / radius) * strength;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          p.vx += nx * force * 0.85 - ny * force * 0.95;
+          p.vy += ny * force * 0.85 + nx * force * 0.95;
+        }
+      }
+    }
+
+    function animate() {
+      state.time += 0.016;
+
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, state.width, state.height);
+
+      ctx.font = `600 ${state.fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+      ctx.textBaseline = "top";
+
+      const mx = state.mouse.x;
+      const my = state.mouse.y;
+      const mouseActive = state.mouse.active;
+      const repelRadius = 95;
+      const repelRadiusSq = repelRadius * repelRadius;
+
+      const particles = state.particles;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+
+        if (mouseActive) {
+          const dx = p.x - mx;
+          const dy = p.y - my;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < repelRadiusSq && distSq > 0.01) {
+            const dist = Math.sqrt(distSq);
+            const falloff = 1 - dist / repelRadius;
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const push = falloff * 5.2;
+            p.vx += nx * push - ny * falloff * 2.2 + state.mouse.vx * falloff * 0.18;
+            p.vy += ny * push + nx * falloff * 2.2 + state.mouse.vy * falloff * 0.18;
+          }
+        }
+
+        p.vx += (p.tx - p.x) * p.spring;
+        p.vy += (p.ty - p.y) * p.spring;
+
+        p.vx *= p.damping;
+        p.vy *= p.damping;
+
+        p.x += p.vx;
+        p.y += p.vy;
+
+        ctx.fillStyle = getParticleColor(p);
+        ctx.fillText(p.char, p.x, p.y);
+      }
+
+      state.mouse.vx *= 0.8;
+      state.mouse.vy *= 0.8;
+
+      requestAnimationFrame(animate);
+    }
+
+    function loadImage(src) {
+      const img = new Image();
+      img.onload = () => {
+        state.image = img;
+        buildParticles(img, true);
+      };
+      img.src = src;
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+
+    canvas.addEventListener("mousemove", (e) => {
+      state.mouse.vx = e.clientX - state.mouse.lastX;
+      state.mouse.vy = e.clientY - state.mouse.lastY;
+      state.mouse.lastX = e.clientX;
+      state.mouse.lastY = e.clientY;
+      state.mouse.x = e.clientX;
+      state.mouse.y = e.clientY;
+      state.mouse.active = true;
+    });
+
+    canvas.addEventListener("mouseleave", () => {
+      state.mouse.active = false;
+    });
+
+    canvas.addEventListener("click", (e) => {
+      triggerSwirl(e.clientX, e.clientY, 24);
+    });
+
+    canvas.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length > 0) {
+          const t = e.touches[0];
+          state.mouse.x = t.clientX;
+          state.mouse.y = t.clientY;
+          state.mouse.active = true;
+        }
+      },
+      { passive: true }
+    );
+
+    canvas.addEventListener("touchend", () => {
+      state.mouse.active = false;
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key >= "1" && e.key <= "5") {
+        state.mode = Number(e.key);
+      } else if (e.key.toLowerCase() === "r") {
+        if (state.image) buildParticles(state.image, true);
+      }
+    });
+
+    window.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropOverlay.classList.add("active");
+    });
+
+    window.addEventListener("dragleave", (e) => {
+      if (e.target === document || e.target === dropOverlay) {
+        dropOverlay.classList.remove("active");
+      }
+    });
+
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropOverlay.classList.remove("active");
+      const file = e.dataTransfer?.files?.[0];
+      if (!file || !file.type.startsWith("image/")) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => loadImage(ev.target.result);
+      reader.readAsDataURL(file);
+    });
+
+    resizeCanvas();
+    if (window.PORTRAIT_DATA_URL) {
+      loadImage(window.PORTRAIT_DATA_URL);
+    } else {
+      loadImage("./photo.jpg");
+    }
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
